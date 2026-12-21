@@ -1,7 +1,20 @@
+name: Rotate profile banner
+
 on:
   schedule:
-    - cron: '0 3,9,15,21 * * *'
+    # Every hour at an off-peak minute. GitHub delays or drops scheduled
+    # runs (worst at minute 0), so checking hourly means a missed run
+    # costs about an hour instead of a whole 6-hour slot.
+    - cron: '18 * * * *'
   workflow_dispatch:
+
+# Never let two delayed runs push at the same time.
+concurrency:
+  group: profile-banner
+  cancel-in-progress: false
+
+permissions:
+  contents: write
 
 jobs:
   dynamic-img-update:
@@ -10,29 +23,28 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Determine which image to use
-        id: determine-image
-        run: |
-          hour=$(date +%H)
-          if [ $hour -ge 3 ] && [ $hour -lt 9 ]; then
-            echo "image=1.png" >> $GITHUB_ENV
-          elif [ $hour -ge 9 ] && [ $hour -lt 15 ]; then
-            echo "image=2.png" >> $GITHUB_ENV
-          elif [ $hour -ge 15 ] && [ $hour -lt 21 ]; then
-            echo "image=3.png" >> $GITHUB_ENV
-          else
-            echo "image=4.png" >> $GITHUB_ENV
-          fi
-
-      - name: Copy image to root and rename
-        run: cp -f images/${{ env.image }} main.png
-
-      - name: Commit and push changes
-        run: |
-          git config --global user.name 'github-actions[bot]'
-          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add main.png
-          git commit -m "Update main.png with ${{ env.image }}"
-          git push
+      - name: Pick the image for the current time in Brazil
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TZ: America/Sao_Paulo
+        run: |
+          hour=$(date +%-H)
+          if   [ "$hour" -lt 6 ];  then image=1.png   # 00-06 night
+          elif [ "$hour" -lt 12 ]; then image=2.png   # 06-12 morning
+          elif [ "$hour" -lt 18 ]; then image=3.png   # 12-18 afternoon
+          else                          image=4.png   # 18-24 evening
+          fi
+          echo "image=$image" >> "$GITHUB_ENV"
+          echo "Local hour $hour -> $image"
+
+      - name: Update main.png only if the slot changed
+        run: |
+          if cmp -s "images/$image" main.png; then
+            echo "main.png already shows $image, nothing to do."
+            exit 0
+          fi
+          cp -f "images/$image" main.png
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add main.png
+          git commit -m "Update main.png with $image"
+          git push
